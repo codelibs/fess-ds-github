@@ -387,14 +387,10 @@ public class GitHubDataStore extends AbstractDataStore {
                 }
             }
             crawlerStatsHelper.record(statsKey, StatsAction.EVALUATED);
-            try {
-                crawl.callback().store(crawl.paramMap(), dataMap);
-            } catch (final Exception e) {
-                crawl.unindexed().add(url);
-                throw e;
-            }
+            crawl.callback().store(crawl.paramMap(), dataMap);
             crawlerStatsHelper.record(statsKey, StatsAction.FINISHED);
         } catch (final CrawlingAccessException e) {
+            crawl.unindexed().add(url);
             logger.warn("Failed to index {}.", url, e);
             final Throwable cause = e instanceof DataStoreCrawlingException && e.getCause() != null ? e.getCause() : e;
             ComponentUtil.getComponent(FailureUrlService.class).store(crawl.dataConfig(), cause.getClass().getCanonicalName(), url, cause);
@@ -402,6 +398,7 @@ public class GitHubDataStore extends AbstractDataStore {
         } catch (final DataStoreException e) {
             throw e;
         } catch (final Exception e) {
+            crawl.unindexed().add(url);
             logger.warn("Failed to index {}.", url, e);
             ComponentUtil.getComponent(FailureUrlService.class).store(crawl.dataConfig(), e.getClass().getCanonicalName(), url, e);
             crawlerStatsHelper.record(statsKey, StatsAction.EXCEPTION);
