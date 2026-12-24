@@ -15,6 +15,22 @@ repository.
 It needs Fess 15.11 or later: an older Fess removes the documents of earlier crawls when a crawl
 fails.
 
+## GitHub Data Store or Git Data Store?
+
+[Git Data Store](https://github.com/codelibs/fess-ds-git) (`fess-ds-git`) also reads repositories.
+They overlap only in the text files of a default branch.
+
+| | Git Data Store | GitHub Data Store |
+| --- | --- | --- |
+| Indexes | Files of any Git repository, binary formats through extractors | Issues, pull requests, comments and text files of GitHub |
+| Reads | Clones the repository and reads the changes since the last crawl | Calls the GitHub API and reads everything each time |
+| Permissions | Set in the data config | Taken from who may read each repository |
+
+Use Git Data Store for source code or for a Git server other than GitHub, and GitHub Data Store for
+issues and pull requests or for permissions per repository. To use both on the same repositories, set
+`content=issues,pulls` here so that files are not indexed twice. The files indexed by Git Data Store
+then have the permissions of its data config, not those of the repository.
+
 ## Installation
 
 There is no released version yet. Build the jar with `mvn package`, place it in
