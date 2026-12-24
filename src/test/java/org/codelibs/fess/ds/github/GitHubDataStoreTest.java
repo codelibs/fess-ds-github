@@ -96,6 +96,9 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
         }, FailureUrlService.class.getCanonicalName());
         final ScriptEngineFactory scriptEngineFactory = new ScriptEngineFactory();
         scriptEngineFactory.add("groovy", (template, resultMap) -> {
+            if ("boom".equals(template)) {
+                throw new IllegalStateException("the script failed");
+            }
             Object value = resultMap;
             for (final String part : template.split("\\.")) {
                 if (!(value instanceof Map)) {
@@ -520,6 +523,18 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
         assertEquals(3, sleeps.size());
         assertTrue("until reset: " + sleeps, sleeps.get(0) > 90_000L && sleeps.get(0) <= 102_000L);
         assertEquals(7000L, sleeps.get(1).longValue());
+    }
+
+    @Test
+    public void test_aScriptFailureFailsTheCrawl() {
+        server.repository("acme/app", "private", "alice");
+        try {
+            dataStore.storeData(new DataConfig(), callback, params(), Map.of("url", "boom"), new HashMap<>());
+        } catch (final DataStoreException e) {
+            assertTrue(e.getMessage(), e.getMessage().contains("could not be indexed"));
+            return;
+        }
+        fail("the crawl must fail");
     }
 
     /** A document which could not be indexed must not let Fess remove its previous copy. */
