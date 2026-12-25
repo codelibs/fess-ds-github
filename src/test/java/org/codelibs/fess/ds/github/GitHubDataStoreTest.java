@@ -159,13 +159,21 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
     }
 
     private List<Map<String, Object>> crawl(final DataStoreParams paramMap) {
+        return crawl(paramMap, "github.roles", "Rconfig");
+    }
+
+    /** Crawls with a {@code role} script, or without one when it is null, and with a Permissions field. */
+    private List<Map<String, Object>> crawl(final DataStoreParams paramMap, final String roleScript, final String... permissions) {
         final Map<String, String> scriptMap = new HashMap<>();
+        if (roleScript != null) {
+            scriptMap.put(ROLE, roleScript);
+        }
         for (final String field : new String[] { "type", "repository", "number", "title", "content", "url", "author", "labels", "state",
                 "created", "updated", "path" }) {
             scriptMap.put(field, "github." + field);
         }
         final Map<String, Object> defaultDataMap = new HashMap<>();
-        defaultDataMap.put(ROLE, new ArrayList<>(List.of("Rconfig")));
+        defaultDataMap.put(ROLE, new ArrayList<>(List.of(permissions)));
         dataStore.storeData(new DataConfig(), callback, paramMap, scriptMap, defaultDataMap);
         return callback.getDataMaps();
     }
@@ -179,6 +187,20 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
 
     private static String userRole(final String name) {
         return ComponentUtil.getFessConfig().getRoleSearchUserPrefix() + name;
+    }
+
+    private List<String> warnings(final Runnable runnable) {
+        final TestLogAppender appender = TestLogAppender.attachTo(GitHubDataStore.class);
+        try {
+            runnable.run();
+            return appender.warnings();
+        } finally {
+            appender.detach();
+        }
+    }
+
+    private static long guestWarnings(final List<String> warnings) {
+        return warnings.stream().filter(message -> message.contains("guest role")).count();
     }
 
     private String crawlError(final DataStoreParams paramMap) {
@@ -221,7 +243,7 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
         assertEquals("README.md", file.get("path"));
         assertEquals("README.md", file.get("title"));
         for (final Map<String, Object> d : docs) {
-            assertEquals(List.of(userRole("alice")), d.get(ROLE));
+            assertEquals(List.of(userRole("alice"), "Rconfig"), d.get(ROLE));
         }
     }
 
@@ -300,8 +322,8 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
         final List<Map<String, Object>> docs = crawl(
                 params("repositories", "acme/app,acme/site", "public_permissions", "{role}guest", "default_permissions", "{role}admin"));
 
-        assertEquals(List.of(userRole("alice"), "Radmin"), doc(docs, "acme/app/issues/1").get(ROLE));
-        assertEquals(List.of(userRole("bob"), "Radmin", "Rguest"), doc(docs, "acme/site/issues/1").get(ROLE));
+        assertEquals(List.of(userRole("alice"), "Radmin", "Rconfig"), doc(docs, "acme/app/issues/1").get(ROLE));
+        assertEquals(List.of(userRole("bob"), "Radmin", "Rconfig", "Rguest"), doc(docs, "acme/site/issues/1").get(ROLE));
     }
 
     @Test
@@ -310,14 +332,16 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
 
         final List<Map<String, Object>> docs = crawl(params("public_permissions", "{role}guest"));
 
-        assertEquals(List.of(userRole("alice")), docs.get(0).get(ROLE));
+        assertEquals(List.of(userRole("alice"), "Rconfig"), docs.get(0).get(ROLE));
     }
 
     @Test
-    public void test_noCollaboratorMeansNoRole() {
+    public void test_noCollaboratorLeavesTheConfiguredPermissions() {
         server.repository("acme/app", "private");
 
-        assertEquals(List.of(), crawl(params()).get(0).get(ROLE));
+        assertEquals(List.of(), crawl(params(), "github.roles").get(0).get(ROLE));
+        callback.getDataMaps().clear();
+        assertEquals(List.of("Rconfig"), crawl(params()).get(0).get(ROLE));
     }
 
     @Test
@@ -326,7 +350,7 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
         server.json("/repos/acme/app/collaborators",
                 "[" + user("alice") + "," + user("guest") + ",{\"login\":\"carol\",\"permissions\":{\"pull\":false}},{\"login\":null}]");
 
-        assertEquals(List.of(userRole("alice")), crawl(params()).get(0).get(ROLE));
+        assertEquals(List.of(userRole("alice"), "Rconfig"), crawl(params()).get(0).get(ROLE));
     }
 
     @Test
@@ -339,22 +363,57 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
     }
 
     @Test
-    public void test_guestInDefaultPermissionsFailsTheCrawl() {
+    public void test_guestInDefaultPermissionsIsWarnedAbout() {
         server.repository("acme/app", "private", "alice");
 
-        assertTrue("message", crawlError(params("default_permissions", "{role}guest")).contains("public_permissions"));
-        assertEquals(0, server.requests().size());
+        final List<String> warnings = warnings(() -> assertEquals(List.of(userRole("alice"), "Rguest", "Rconfig"),
+                crawl(params("default_permissions", "{role}guest")).get(0).get(ROLE)));
+
+        assertEquals(warnings.toString(), 1, guestWarnings(warnings));
     }
 
     @Test
-    public void test_withoutPermissionSyncTheConfigPermissionsApply() {
+    public void test_guestInThePermissionsFieldIsWarnedAboutOncePerCrawl() {
         server.repository("acme/app", "private", "alice");
 
-        final List<Map<String, Object>> docs =
-                crawl(params("permission_sync", "false", "user_name", null, "default_permissions", "{user}ops"));
+        final List<String> warnings = warnings(
+                () -> assertEquals(List.of(userRole("alice"), "Rguest"), crawl(params(), "github.roles", "Rguest").get(0).get(ROLE)));
 
-        assertEquals(List.of("Rconfig", userRole("ops")), docs.get(0).get(ROLE));
+        assertEquals(warnings.toString(), 1, guestWarnings(warnings));
+    }
+
+    @Test
+    public void test_noGuestWarningForPublicPermissionsOrWithoutARoleReference() {
+        server.repository("acme/app", "public", "alice");
+
+        final List<String> warnings = warnings(() -> {
+            crawl(params("public_permissions", "{role}guest"));
+            crawl(params("default_permissions", "{role}guest"), null, "Rguest");
+        });
+
+        assertEquals(warnings.toString(), 0, guestWarnings(warnings));
+    }
+
+    @Test
+    public void test_withoutARoleReferenceOnlyThePermissionsFieldApplies() {
+        server.repository("acme/app", "public", "alice");
+
+        final List<Map<String, Object>> docs =
+                crawl(params("user_name", null, "default_permissions", "{user}ops", "public_permissions", "{role}guest"), null, "Rconfig");
+
+        assertEquals(3, docs.size());
+        for (final Map<String, Object> d : docs) {
+            assertEquals(List.of("Rconfig"), d.get(ROLE));
+        }
         assertEquals(0, server.count("/repos/acme/app/collaborators"));
+        assertEquals(0, server.count("/graphql"));
+    }
+
+    @Test
+    public void test_thereIsNoSwitchBesideTheScript() {
+        server.repository("acme/app", "private", "alice");
+
+        assertEquals(List.of(userRole("alice"), "Rconfig"), crawl(params("permission_sync", "false")).get(0).get(ROLE));
     }
 
     @Test
@@ -368,7 +427,7 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
 
         final List<Map<String, Object>> docs = crawl(params("user_name", "verified_email"));
 
-        assertEquals(List.of(userRole("alice@example.com")), docs.get(0).get(ROLE));
+        assertEquals(List.of(userRole("alice@example.com"), "Rconfig"), docs.get(0).get(ROLE));
         assertTrue("cursor", server.requests().stream().anyMatch(r -> r.path().equals("/graphql") && r.body().contains("c1")));
     }
 
@@ -382,7 +441,7 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
 
         final List<Map<String, Object>> docs = crawl(params("user_name", "saml"));
 
-        assertEquals(List.of(userRole("corp\\alice")), docs.get(0).get(ROLE));
+        assertEquals(List.of(userRole("corp\\alice"), "Rconfig"), docs.get(0).get(ROLE));
     }
 
     @Test
@@ -519,7 +578,7 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
 
         final List<Map<String, Object>> docs = crawl(params());
 
-        assertEquals(List.of(userRole("alice")), docs.get(0).get(ROLE));
+        assertEquals(List.of(userRole("alice"), "Rconfig"), docs.get(0).get(ROLE));
         assertEquals(3, sleeps.size());
         assertTrue("until reset: " + sleeps, sleeps.get(0) > 90_000L && sleeps.get(0) <= 102_000L);
         assertEquals(7000L, sleeps.get(1).longValue());
@@ -645,9 +704,10 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
 
     // ===== keep_expires_docs =====
 
-    private String keepExpiresDocs(final String handlerParameter) {
+    private String keepExpiresDocs(final String handlerParameter, final String handlerScript) {
         final DataConfig dataConfig = new DataConfig();
         dataConfig.setHandlerParameter(handlerParameter);
+        dataConfig.setHandlerScript(handlerScript);
         dataConfig.setBoost(1.0f);
         final GitHubDataStore store = new GitHubDataStore() {
             @Override
@@ -662,9 +722,10 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
     }
 
     @Test
-    public void test_keepExpiresDocsFollowsPermissionSync() {
-        assertEquals("false", keepExpiresDocs("user_name=login"));
-        assertEquals("true", keepExpiresDocs("keep_expires_docs=true"));
-        assertNull("off", keepExpiresDocs("permission_sync=false"));
+    public void test_keepExpiresDocsFollowsTheRoleReference() {
+        assertEquals("false", keepExpiresDocs("user_name=login", "role=github.roles"));
+        assertEquals("true", keepExpiresDocs("keep_expires_docs=true", "role=github.roles"));
+        assertNull("no reference", keepExpiresDocs("user_name=login", "url=github.url"));
+        assertNull("no script", keepExpiresDocs("user_name=login", ""));
     }
 }

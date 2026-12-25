@@ -3,3 +3,4 @@ title=github.title
 content=github.content
 digest=github.content
 last_modified=github.updated
+role=github.roles

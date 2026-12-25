@@ -9,7 +9,7 @@ GitHub Data Store for Fess
 ## Overview
 
 GitHub Data Store is an extension for Fess Data Store Crawling. It indexes the issues, pull requests
-and text files of GitHub repositories, and limits each document to the users who may read its
+and text files of GitHub repositories, and can limit each document to the users who may read its
 repository.
 
 It needs Fess 15.11 or later: an older Fess removes the documents of earlier crawls when a crawl
@@ -59,6 +59,7 @@ title=github.title
 content=github.content
 digest=github.content
 last_modified=github.updated
+role=github.roles
 ```
 
 ### Script fields
@@ -73,6 +74,7 @@ last_modified=github.updated
 | `github.number`, `github.author`, `github.labels`, `github.state` | Issues and pull requests. |
 | `github.created`, `github.updated` | Issues and pull requests. |
 | `github.path` | Files. |
+| `github.roles` | The roles of those who may read the document; see [Permissions](#permissions). |
 
 ## Parameters
 
@@ -86,10 +88,9 @@ last_modified=github.updated
 | `content` | Any of `issues`, `pulls`, `files`. | `issues,pulls,files` |
 | `file_suffixes` | Suffixes of the files to index, from the default branch. | `.md,.txt,.rst,.adoc` |
 | `max_file_size` | Larger files are skipped (bytes). | `10485760` |
-| `permission_sync` | Whether the roles come from the repository. | `true` |
-| `user_name` | What a Fess user is called: `login`, `verified_email` or `saml`. Required while `permission_sync` is on. | |
-| `default_permissions` | Permissions such as `{role}admin`, added to every document. | |
-| `public_permissions` | Permissions added to the documents of public repositories, such as `{role}guest`. | |
+| `user_name` | What a Fess user is called: `login`, `verified_email` or `saml`. Required when a script uses `github.roles`. | |
+| `default_permissions` | Permissions such as `{role}admin`, added to `github.roles`. | |
+| `public_permissions` | Permissions added to `github.roles` of public repositories, such as `{role}guest`. | |
 | `max_retry_count` | Retries of a failed request. | `3` |
 | `max_rate_limit_wait` | Seconds one crawl may spend waiting for rate limits. | `14400` |
 | `connection_timeout`, `read_timeout` | Milliseconds. | `10000`, `30000` |
@@ -98,10 +99,30 @@ last_modified=github.updated
 
 ## Permissions
 
-With `permission_sync` on, the roles of a document are the collaborators of its repository -
-including those who have access through a team, the base permission of the organization or as an
-owner - plus `default_permissions`, plus `public_permissions` for a public repository. The
-**Permissions** field of the data config is not applied, and there are no team or group roles.
+The plugin offers who may read a repository as `github.roles`, and the script decides whether to use
+it:
+
+```
+role=github.roles
+```
+
+`github.roles` holds:
+
+- the collaborators of the repository, including those who have access through a team, the base
+  permission of the organization or as an owner;
+- `default_permissions`;
+- the **Permissions** field of the data config;
+- `public_permissions`, for a public repository.
+
+There are no team or group roles.
+
+**Remove `{role}guest` from the Permissions field.** A new data config has it by default, and it is
+added to `github.roles` like the rest of the field, so private content is searchable by everyone until
+it is removed. A crawl logs a warning when the field or `default_permissions` holds a guest role.
+
+Without a script value which refers to `github.roles`, a document has just the **Permissions** field:
+no collaborator is looked up, `user_name` is not needed, and `default_permissions` and
+`public_permissions` have no effect.
 
 `user_name` says which name of a GitHub user matches the name Fess knows:
 
@@ -111,16 +132,13 @@ owner - plus `default_permissions`, plus `public_permissions` for a public repos
 | `verified_email` | Email addresses of a domain the organization has verified | Organization members only; outside collaborators get no role. |
 | `login` | The GitHub login | Only where logins come from your directory (Enterprise Managed Users, GitHub Enterprise Server). A login is chosen by its owner, so elsewhere it can equal the name of another person in Fess. |
 
-Names are lowercased. A collaborator without a name is left out and reported in the log.
-`default_permissions` must not grant the guest role; use `public_permissions` for public
-repositories. An internal repository is treated as private.
+Names are lowercased. A collaborator without a name is left out and reported in the log. Use
+`public_permissions`, not `default_permissions`, for what only public repositories should grant. An
+internal repository is treated as private.
 
 `{role}guest` reaches anonymous searches only: a signed-in Fess user does not have the guest role. To
 show public repositories to signed-in users as well, add a permission they all have to
 `public_permissions`, such as `{role}guest,{group}staff`.
-
-With `permission_sync=false`, the **Permissions** field of the data config applies, plus
-`default_permissions` and `public_permissions`.
 
 ### What the credentials need
 
@@ -136,7 +154,7 @@ read, or a document cannot be indexed, the rest is still crawled and then the cr
 keeps the documents of the previous crawls. The crawler job still ends as `ok`; the failed repositories are in the failure
 URLs.
 
-While `permission_sync` is on, `keep_expires_docs=false` is set unless the data config sets it, so a
+When a script uses `github.roles`, `keep_expires_docs=false` is set unless the data config sets it, so a
 crawl which succeeds removes the documents which were not read, including those with the roles of a
 user whose access was revoked. **While crawls fail, those documents stay searchable until they
 expire** (the cleanup period, 3 days by default), so watch the failure URLs.

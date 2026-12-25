@@ -25,8 +25,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -40,25 +38,20 @@ public class SettingExampleTest {
 
     @Test
     public void test_examples() throws IOException {
-        final Set<String> clearing = new TreeSet<>();
         final Matcher matcher = Pattern.compile("class=\"org\\.codelibs\\.fess\\.ds\\.github\\.(\\w+)\"").matcher(read("/fess_ds++.xml"));
         int count = 0;
         while (matcher.find()) {
             final String dir = "/fess_ds_template/" + matcher.group(1) + "/";
-            parse(dir + "parameters.txt")
-                    .forEach((key, value) -> assertTrue(!SECRET_KEY.matcher(key).matches() || value.isEmpty(), "secret value: " + key));
+            final Map<String, String> parameters = parse(dir + "parameters.txt");
+            parameters.forEach((key, value) -> assertTrue(!SECRET_KEY.matcher(key).matches() || value.isEmpty(), "secret value: " + key));
+            assertFalse(parameters.containsKey("permission_sync"), dir);
             final Map<String, String> script = parse(dir + "script.txt");
             assertFalse(script.isEmpty(), dir);
             script.forEach((key, value) -> assertFalse(value.isEmpty(), "empty script: " + key));
-            if (getClass().getResource(dir + "template.properties") != null) {
-                assertEquals(Map.of("clearDefaultPermission", "true"), parse(dir + "template.properties"), dir);
-                clearing.add(matcher.group(1));
-            }
+            assertEquals("github.roles", script.get("role"), dir);
             count++;
         }
         assertTrue(count > 0, "no data store in fess_ds++.xml");
-        // only where the permissions of the data config are added to synced ones
-        assertEquals(Set.of(), clearing);
     }
 
     private Map<String, String> parse(final String path) throws IOException {
