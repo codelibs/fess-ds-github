@@ -3,4 +3,3 @@ installation_id=
 private_key=
 repositories=
 user_name=
-permission_sync=true

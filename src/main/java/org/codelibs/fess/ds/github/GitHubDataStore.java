@@ -53,8 +53,8 @@ import org.codelibs.fess.util.ComponentUtil;
 import com.fasterxml.jackson.databind.JsonNode;
 
 /**
- * Indexes the issues, pull requests and text files of GitHub repositories, with the users who may
- * read a repository as the roles of its documents.
+ * Indexes the issues, pull requests and text files of GitHub repositories. The users who may read a
+ * repository are offered to the crawl script as {@code github.roles}.
  *
  * <p>
  * Every run is a full crawl. When anything cannot be listed, {@code storeData} throws, so Fess keeps
@@ -75,8 +75,6 @@ public class GitHubDataStore extends AbstractDataStore {
     protected static final String FILE_SUFFIXES_PARAM = "file_suffixes";
     /** Maximum size of an indexed file in bytes. */
     protected static final String MAX_FILE_SIZE_PARAM = "max_file_size";
-    /** Whether the roles come from the repository. */
-    protected static final String PERMISSION_SYNC_PARAM = "permission_sync";
     /** What a user of Fess is called: {@code login}, {@code verified_email} or {@code saml}. */
     protected static final String USER_NAME_PARAM = "user_name";
     /** Permissions added to every document. */
@@ -87,6 +85,9 @@ public class GitHubDataStore extends AbstractDataStore {
     private static final String KEEP_EXPIRES_DOCS_PARAM = "keep_expires_docs";
 
     private static final String REPOSITORY_URL_FIELD = "html_url";
+
+    /** The script value which holds the roles; the readers are looked up only when a script refers to it. */
+    private static final String ROLES_VALUE = "github.roles";
 
     private static final Set<String> SECRET_PARAMS = Set.of(GitHubClient.TOKEN_PARAM, GitHubClient.PRIVATE_KEY_PARAM);
 
@@ -108,9 +109,8 @@ public class GitHubDataStore extends AbstractDataStore {
 
     @Override
     public void store(final DataConfig config, final IndexUpdateCallback callback, final DataStoreParams initParamMap) {
-        final Map<String, String> params = config.getHandlerParameterMap();
         // The roles are part of the document ID, so a revoked user would keep the old documents until they expire.
-        if (isPermissionSync(params.get(PERMISSION_SYNC_PARAM)) && !params.containsKey(KEEP_EXPIRES_DOCS_PARAM)) {
+        if (usesRoles(config.getHandlerScriptMap()) && !config.getHandlerParameterMap().containsKey(KEEP_EXPIRES_DOCS_PARAM)) {
             initParamMap.put(KEEP_EXPIRES_DOCS_PARAM, Constants.FALSE);
         }
         super.store(config, callback, initParamMap);
@@ -118,7 +118,7 @@ public class GitHubDataStore extends AbstractDataStore {
 
     /** The settings of one crawl. */
     private record Settings(boolean issues, boolean pulls, boolean files, List<String> suffixes, long maxFileSize, boolean includeArchived,
-            boolean permissionSync, RepositoryReaders.UserName userName, List<String> defaultRoles, List<String> publicRoles,
+            boolean useRoles, RepositoryReaders.UserName userName, List<String> defaultRoles, List<String> publicRoles,
             List<String> repositories) {
     }
 
@@ -130,11 +130,14 @@ public class GitHubDataStore extends AbstractDataStore {
     @Override
     protected void storeData(final DataConfig dataConfig, final IndexUpdateCallback callback, final DataStoreParams paramMap,
             final Map<String, String> scriptMap, final Map<String, Object> defaultDataMap) {
-        final Settings settings = readSettings(paramMap);
+        final Settings settings = readSettings(paramMap, usesRoles(scriptMap));
+        if (settings.useRoles()) {
+            warnIfGuestRoles(settings, defaultDataMap);
+        }
         final GitHubClient client = createClient(paramMap);
         client.setAlive(() -> alive);
         final Crawl crawl = new Crawl(dataConfig, callback, paramMap, scriptMap, defaultDataMap, client, settings,
-                settings.permissionSync() ? new RepositoryReaders(client, settings.userName()) : null, new ArrayList<>());
+                settings.useRoles() ? new RepositoryReaders(client, settings.userName()) : null, new ArrayList<>());
 
         final List<JsonNode> listed = settings.repositories().isEmpty() ? listRepositories(client, settings) : null;
         final List<String> names = listed == null ? settings.repositories()
@@ -179,6 +182,27 @@ public class GitHubDataStore extends AbstractDataStore {
         return new GitHubClient(paramMap);
     }
 
+    private static boolean usesRoles(final Map<String, String> scriptMap) {
+        return scriptMap.values().stream().anyMatch(value -> value != null && value.contains(ROLES_VALUE));
+    }
+
+    private static void warnIfGuestRoles(final Settings settings, final Map<String, Object> defaultDataMap) {
+        final Set<String> guestRoles = new LinkedHashSet<>(settings.defaultRoles());
+        guestRoles.addAll(getConfigRoles(defaultDataMap));
+        guestRoles.retainAll(ComponentUtil.getFessConfig().getSearchGuestRoleList());
+        if (!guestRoles.isEmpty()) {
+            logger.warn("{} holds the guest role(s) {}, so anonymous searches find every document. Remove "
+                    + "{role}guest from the Permissions of the crawl config (and from {}) to restrict the documents to the readers "
+                    + "of their repository.", ROLES_VALUE, guestRoles, DEFAULT_PERMISSIONS_PARAM);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> getConfigRoles(final Map<String, Object> defaultDataMap) {
+        return defaultDataMap.get(ComponentUtil.getFessConfig().getIndexFieldRole()) instanceof final List<?> roles ? (List<String>) roles
+                : List.of();
+    }
+
     private void checkAlive() {
         if (!alive) {
             throw new DataStoreException("The GitHub crawl was stopped.");
@@ -206,7 +230,7 @@ public class GitHubDataStore extends AbstractDataStore {
         final String name = repository.path("name").asText();
         final String path = "/repos/" + owner + "/" + name;
         // first, so that no document is stored when the readers are unknown
-        final List<String> roles = getRoles(crawl, repository, owner, name);
+        final List<String> roles = crawl.settings().useRoles() ? getRoles(crawl, repository, owner, name) : List.of();
         logger.info("Crawling the GitHub repository {}/{}.", owner, name);
         if (crawl.settings().issues() || crawl.settings().pulls()) {
             crawlIssues(crawl, repository, path, roles);
@@ -216,16 +240,11 @@ public class GitHubDataStore extends AbstractDataStore {
         }
     }
 
-    @SuppressWarnings("unchecked")
     private List<String> getRoles(final Crawl crawl, final JsonNode repository, final String owner, final String name) {
         final Settings settings = crawl.settings();
-        final Set<String> roles = new LinkedHashSet<>();
-        if (settings.permissionSync()) {
-            roles.addAll(crawl.readers().getRoles(owner, name));
-        } else if (crawl.defaultDataMap().get(ComponentUtil.getFessConfig().getIndexFieldRole()) instanceof final List<?> configRoles) {
-            roles.addAll((List<String>) configRoles);
-        }
+        final Set<String> roles = new LinkedHashSet<>(crawl.readers().getRoles(owner, name));
         roles.addAll(settings.defaultRoles());
+        roles.addAll(getConfigRoles(crawl.defaultDataMap()));
         // "internal" repositories are visible to a whole enterprise, not to everyone
         final boolean isPublic =
                 !repository.path("private").asBoolean(true) && "public".equals(repository.path("visibility").asText("public"));
@@ -373,7 +392,9 @@ public class GitHubDataStore extends AbstractDataStore {
         final Map<String, Object> dataMap = new HashMap<>(crawl.defaultDataMap());
         try {
             crawlerStatsHelper.begin(statsKey);
-            dataMap.put(ComponentUtil.getFessConfig().getIndexFieldRole(), new ArrayList<>(roles));
+            if (crawl.settings().useRoles()) {
+                fields.put("roles", new ArrayList<>(roles));
+            }
             final Map<String, Object> resultMap = new LinkedHashMap<>(crawl.paramMap().asMap());
             SECRET_PARAMS.forEach(name -> resultMap.computeIfPresent(name, (k, v) -> null));
             resultMap.put("github", fields);
@@ -411,7 +432,7 @@ public class GitHubDataStore extends AbstractDataStore {
         }
     }
 
-    private Settings readSettings(final DataStoreParams paramMap) {
+    private Settings readSettings(final DataStoreParams paramMap, final boolean useRoles) {
         final List<String> content = split(paramMap.getAsString(CONTENT_PARAM, "issues,pulls,files"));
         if (content.isEmpty() || !List.of("issues", "pulls", "files").containsAll(content)) {
             throw new DataStoreException(CONTENT_PARAM + " accepts issues, pulls and files.");
@@ -422,26 +443,17 @@ public class GitHubDataStore extends AbstractDataStore {
                 throw new DataStoreException(REPOSITORIES_PARAM + " takes owner/name entries: " + repository);
             }
         }
-        final boolean permissionSync = isPermissionSync(paramMap.getAsString(PERMISSION_SYNC_PARAM));
         RepositoryReaders.UserName userName = null;
-        if (permissionSync) {
+        if (useRoles) {
             final String value = paramMap.getAsString(USER_NAME_PARAM, StringUtil.EMPTY).trim();
             if (value.isEmpty()) {
-                throw new DataStoreException(USER_NAME_PARAM + " is required when " + PERMISSION_SYNC_PARAM
-                        + " is true: login, verified_email or saml, whichever names your Fess users.");
+                throw new DataStoreException(USER_NAME_PARAM + " is required when a script uses " + ROLES_VALUE
+                        + ": login, verified_email or saml, whichever names your Fess users.");
             }
             userName = Arrays.stream(RepositoryReaders.UserName.values())
                     .filter(v -> v.name().equalsIgnoreCase(value))
                     .findFirst()
                     .orElseThrow(() -> new DataStoreException(USER_NAME_PARAM + " must be login, verified_email or saml: " + value));
-        }
-        final List<String> defaultRoles = toRoles(paramMap, DEFAULT_PERMISSIONS_PARAM);
-        if (permissionSync) {
-            final List<String> guestRoles = ComponentUtil.getFessConfig().getSearchGuestRoleList();
-            if (defaultRoles.stream().anyMatch(guestRoles::contains)) {
-                throw new DataStoreException(DEFAULT_PERMISSIONS_PARAM + " would make private repositories public. Use "
-                        + PUBLIC_PERMISSIONS_PARAM + " for the public ones.");
-            }
         }
         final String maxFileSize = paramMap.getAsString(MAX_FILE_SIZE_PARAM, "10485760").trim();
         if (!maxFileSize.matches("\\d{1,18}")) {
@@ -452,12 +464,8 @@ public class GitHubDataStore extends AbstractDataStore {
                         .map(suffix -> suffix.toLowerCase(Locale.ROOT))
                         .toList(),
                 Long.parseLong(maxFileSize), Constants.TRUE.equalsIgnoreCase(paramMap.getAsString(INCLUDE_ARCHIVED_PARAM, Constants.FALSE)),
-                permissionSync, userName, defaultRoles, toRoles(paramMap, PUBLIC_PERMISSIONS_PARAM), repositories);
-    }
-
-    /** Only an explicit {@code false} turns permission sync off. */
-    private static boolean isPermissionSync(final String value) {
-        return value == null || !Constants.FALSE.equalsIgnoreCase(value.trim());
+                useRoles, userName, toRoles(paramMap, DEFAULT_PERMISSIONS_PARAM), toRoles(paramMap, PUBLIC_PERMISSIONS_PARAM),
+                repositories);
     }
 
     private static List<String> toRoles(final DataStoreParams paramMap, final String name) {
