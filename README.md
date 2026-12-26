@@ -132,9 +132,10 @@ no collaborator is looked up, `user_name` is not needed, and `default_permission
 | `verified_email` | Email addresses of a domain the organization has verified | Organization members only; outside collaborators get no role. |
 | `login` | The GitHub login | Only where logins come from your directory (Enterprise Managed Users, GitHub Enterprise Server). A login is chosen by its owner, so elsewhere it can equal the name of another person in Fess. |
 
-Names are lowercased. A collaborator without a name is left out and reported in the log. Use
-`public_permissions`, not `default_permissions`, for what only public repositories should grant. An
-internal repository is treated as private.
+The role is made from the name as GitHub gives it, so it has to match the name Fess knows, case
+included. A collaborator without a name is left out and reported in the log. Use `public_permissions`,
+not `default_permissions`, for what only public repositories should grant. An internal repository is
+treated as private.
 
 `{role}guest` reaches anonymous searches only: a signed-in Fess user does not have the guest role. To
 show public repositories to signed-in users as well, add a permission they all have to

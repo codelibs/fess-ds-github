@@ -243,7 +243,7 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
         assertEquals("README.md", file.get("path"));
         assertEquals("README.md", file.get("title"));
         for (final Map<String, Object> d : docs) {
-            assertEquals(List.of(userRole("alice"), "Rconfig"), d.get(ROLE));
+            assertEquals(List.of(userRole("Alice"), "Rconfig"), d.get(ROLE));
         }
     }
 
@@ -427,7 +427,7 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
 
         final List<Map<String, Object>> docs = crawl(params("user_name", "verified_email"));
 
-        assertEquals(List.of(userRole("alice@example.com"), "Rconfig"), docs.get(0).get(ROLE));
+        assertEquals(List.of(userRole("Alice@Example.com"), "Rconfig"), docs.get(0).get(ROLE));
         assertTrue("cursor", server.requests().stream().anyMatch(r -> r.path().equals("/graphql") && r.body().contains("c1")));
     }
 
@@ -441,7 +441,7 @@ public class GitHubDataStoreTest extends UnitDsTestCase {
 
         final List<Map<String, Object>> docs = crawl(params("user_name", "saml"));
 
-        assertEquals(List.of(userRole("corp\\alice"), "Rconfig"), docs.get(0).get(ROLE));
+        assertEquals(List.of(userRole("CORP\\Alice"), "Rconfig"), docs.get(0).get(ROLE));
     }
 
     @Test

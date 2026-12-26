@@ -100,13 +100,12 @@ public class RepositoryReaders {
                 unnamed++;
             }
             for (final String name : names) {
-                final String lower = name.toLowerCase(Locale.ROOT);
                 final String role;
                 if (userName == UserName.SAML) {
-                    role = systemHelper.getSearchRoleByDirectoryUser(lower);
+                    role = systemHelper.getSearchRoleByDirectoryUser(name);
                 } else {
                     // Fess drops everything up to a backslash from such a name, which would name someone else
-                    role = lower.contains("\\") ? null : systemHelper.getSearchRoleByUser(lower);
+                    role = name.contains("\\") ? null : systemHelper.getSearchRoleByUser(name);
                 }
                 if (role == null || guestRoles.contains(role)) {
                     logger.warn("A collaborator of {}/{} has a name which cannot be a user role and is left out.", owner, repository);
